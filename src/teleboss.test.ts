@@ -2,11 +2,12 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { chromium, type Browser, type Page } from 'playwright';
 import { joinTeleboss } from './teleboss';
+import { initializeRuntimeEnvironment } from './runtime';
 
 let browser: Browser;
 let page: Page;
 
-before(async () => { browser = await chromium.launch({ headless: true }); });
+before(async () => { await initializeRuntimeEnvironment(); browser = await chromium.launch({ headless: true }); });
 after(async () => { await browser.close(); });
 
 test('заполняет имя гостя до входа через браузер', async () => {

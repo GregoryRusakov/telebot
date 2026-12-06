@@ -1,9 +1,11 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import { chromium, type Page } from 'playwright';
+import { chromium, type Browser, type Page } from 'playwright';
 import { parseMeetingUrl } from './meeting-url';
 import { joinTeleboss } from './teleboss';
+import { armTimeout, parseTimeoutMinutes, stopContainer } from './timeout';
+import { initializeRuntimeEnvironment } from './runtime';
 
 async function clickIfVisible(page: Page, selector: string, timeout = 2000): Promise<boolean> {
   const element = page.locator(selector).first();
@@ -47,6 +49,7 @@ async function stopRecording(process: ChildProcess): Promise<void> {
 
 async function main(): Promise<void> {
   const url = parseMeetingUrl(process.argv[2]);
+  const timeoutMinutes = parseTimeoutMinutes(process.argv.slice(3));
   const botName = (process.env.BOT_NAME ?? 'Бот записи').trim();
   if (!botName) throw new Error('Имя бота BOT_NAME не должно быть пустым.');
   let stopped = false;
@@ -56,15 +59,27 @@ async function main(): Promise<void> {
   process.on('SIGINT', requestStop);
   process.on('SIGTERM', requestStop);
 
-  const browser = await chromium.launch({
-    headless: false,
-    handleSIGINT: false,
-    handleSIGTERM: false,
-    args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream',
-      '--autoplay-policy=no-user-gesture-required'],
-  });
+  let browser: Browser | undefined;
   let recorder: ChildProcess | undefined;
+  let timedOut = false;
+  const deadline = armTimeout(timeoutMinutes, () => {
+    timedOut = true;
+    console.log('Время записи истекло. Завершаю запись и контейнер.');
+    requestStop();
+    if (browser && !recorder) void browser.close().catch(() => {});
+  });
+
   try {
+    await initializeRuntimeEnvironment();
+    if (stopped) return;
+    browser = await chromium.launch({
+      headless: false,
+      handleSIGINT: false,
+      handleSIGTERM: false,
+      args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream',
+        '--autoplay-policy=no-user-gesture-required'],
+    });
+    if (stopped) return;
     const context = await browser.newContext({ permissions: ['microphone', 'camera'] });
     const page = await context.newPage();
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 });
@@ -80,10 +95,10 @@ async function main(): Promise<void> {
     }
     if (stopped) return;
 
-    const filename = `${new Date().toISOString().replace(/[:.]/g, '-')}-${randomUUID().slice(0, 8)}.mp4`;
+    const filename = `${new Date().toISOString().replace(/[:.]/g, '-')}-${randomUUID().slice(0, 8)}.mp3`;
     const output = join('/recordings', filename);
     recorder = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'warning', '-n', '-f', 'pulse',
-      '-i', 'telebot.monitor', '-vn', '-c:a', 'aac', '-b:a', '128k', output],
+      '-i', 'telebot.monitor', '-vn', '-c:a', 'libmp3lame', '-b:a', '128k', output],
       { detached: true, stdio: ['pipe', 'inherit', 'inherit'] });
     const ended = new Promise<void>((resolve, reject) => {
       recorder!.once('error', reject);
@@ -93,13 +108,31 @@ async function main(): Promise<void> {
       });
     });
     console.log('Запрос на вход отправлен. Если включена комната ожидания, организатор должен впустить бота.');
-    console.log(`Запись: ${output}. Для остановки нажмите Ctrl+C.`);
+    console.log(`Запись: ${output}`);
+    console.log('Для остановки используйте команду stop или Ctrl+C.');
     await Promise.race([stop, ended, new Promise<void>((resolve) => page.once('close', () => resolve()))]);
+  } catch (error) {
+    if (!timedOut) throw error;
   } finally {
-    if (recorder) await stopRecording(recorder);
-    await browser.close();
-    process.off('SIGINT', requestStop);
-    process.off('SIGTERM', requestStop);
+    clearTimeout(deadline);
+    try {
+      if (recorder) await stopRecording(recorder);
+    } finally {
+      try {
+        if (browser) await browser.close();
+      } finally {
+        process.off('SIGINT', requestStop);
+        process.off('SIGTERM', requestStop);
+        if (timedOut) {
+          try {
+            stopContainer();
+          } catch (error) {
+            console.error(error instanceof Error ? error.message : String(error));
+            process.exitCode = 1;
+          }
+        }
+      }
+    }
   }
 }
 

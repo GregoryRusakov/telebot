@@ -7,8 +7,9 @@ services:
     shm_size: 1gb
     environment:
       BOT_NAME: ${BOT_NAME:-Бот записи}
+      HOST_AUDIO_DIR: ${AUDIO_DIR:-}
     volumes:
       - type: bind
         source: ${AUDIO_DIR:-./recordings}
         target: /recordings
-    restart: unless-stopped
+    restart: "no"

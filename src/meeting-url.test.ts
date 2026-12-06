@@ -14,3 +14,16 @@ test('отклоняет чужие сайты и другие адреса', ()
     assert.throws(() => parseMeetingUrl(value));
   }
 });
+
+test('принимает ссылку на комнату TeleBoss с параметрами', () => {
+  assert.equal(parseMeetingUrl('https://a.teleboss.ru/room/abc123?key=1'),
+    'https://a.teleboss.ru/room/abc123?key=1');
+});
+
+test('отклоняет посторонние и некомнатные ссылки TeleBoss', () => {
+  for (const value of ['https://a.teleboss.ru.example.com/room/abc',
+    'http://a.teleboss.ru/room/abc', 'https://a.teleboss.ru/play/abc',
+    'https://a.teleboss.ru/room/', 'https://user@a.teleboss.ru/room/abc']) {
+    assert.throws(() => parseMeetingUrl(value));
+  }
+});

@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { chromium, type Page } from 'playwright';
 import { parseMeetingUrl } from './meeting-url';
+import { joinTeleboss } from './teleboss';
 
 async function clickIfVisible(page: Page, selector: string, timeout = 2000): Promise<boolean> {
   const element = page.locator(selector).first();
@@ -13,6 +14,26 @@ async function clickIfVisible(page: Page, selector: string, timeout = 2000): Pro
   }
   await element.click();
   return true;
+}
+
+async function joinTelemost(page: Page, botName: string, isStopped: () => boolean): Promise<void> {
+  await clickIfVisible(page, 'button:has-text("Продолжить в браузере")', 5000);
+
+  const joinButton = page.locator('[data-testid="enter-conference-button"], button:has-text("Подключиться")').first();
+  await joinButton.waitFor({ state: 'visible', timeout: 30000 });
+  let name = page.locator('input[placeholder*="имя" i], input[aria-label*="имя" i], input[name*="name" i]').first();
+  if (!(await name.isVisible())) {
+    const inputs = await page.locator('input[type="text"], input:not([type])').all();
+    const visibleInputs = [];
+    for (const input of inputs) if (await input.isVisible()) visibleInputs.push(input);
+    if (visibleInputs.length !== 1) throw new Error('Не удалось определить поле имени гостя.');
+    name = visibleInputs[0];
+  }
+  await name.fill(botName);
+  await clickIfVisible(page, '[data-testid="turn-off-mic-button"]');
+  await clickIfVisible(page, '[data-testid="turn-off-camera-button"]');
+  if (isStopped()) return;
+  await joinButton.click();
 }
 
 async function stopRecording(process: ChildProcess): Promise<void> {
@@ -47,24 +68,16 @@ async function main(): Promise<void> {
     const context = await browser.newContext({ permissions: ['microphone', 'camera'] });
     const page = await context.newPage();
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 });
-    await clickIfVisible(page, 'button:has-text("Продолжить в браузере")', 5000);
-
-    const joinButton = page.locator('[data-testid="enter-conference-button"], button:has-text("Подключиться")').first();
-    await joinButton.waitFor({ state: 'visible', timeout: 30000 });
-    let name = page.locator('input[placeholder*="имя" i], input[aria-label*="имя" i], input[name*="name" i]').first();
-    if (!(await name.isVisible())) {
-      const inputs = await page.locator('input[type="text"], input:not([type])').all();
-      const visibleInputs = [];
-      for (const input of inputs) if (await input.isVisible()) visibleInputs.push(input);
-      if (visibleInputs.length !== 1) throw new Error('Не удалось определить поле имени гостя.');
-      name = visibleInputs[0];
+    if (new URL(url).hostname === 'a.teleboss.ru') {
+      await joinTeleboss(page, {
+        name: botName,
+        email: process.env.BOT_EMAIL?.trim() || undefined,
+        phone: process.env.BOT_PHONE?.trim() || undefined,
+        isStopped: () => stopped,
+      });
+    } else {
+      await joinTelemost(page, botName, () => stopped);
     }
-    await name.fill(botName);
-    await clickIfVisible(page, '[data-testid="turn-off-mic-button"]');
-    await clickIfVisible(page, '[data-testid="turn-off-camera-button"]');
-    if (stopped) return;
-
-    await joinButton.click();
     if (stopped) return;
 
     const filename = `${new Date().toISOString().replace(/[:.]/g, '-')}-${randomUUID().slice(0, 8)}.mp4`;
